@@ -11,7 +11,7 @@ Materials for two hands-on sessions on building a text corpus and using large la
 1. **Working with APIs and Web Scraping in R** — Use the GOV.UK API and web scraping to collect press releases and build a corpus. [HTML](SARA_API_Web_Scraping.html) · [R Markdown](SARA_API_Web_Scraping.Rmd)
 2. **Using LLMs for Qualitative Coding in R** — Compare human and AI decisions when selecting, coding and labeling text. [HTML](SARA_LLM_Qualitative_Coding.html) · [R Markdown](SARA_LLM_Qualitative_Coding.Rmd)
 
-Download the HTML files and open them in a browser, or render the R Markdown files locally. The tutorials can also be followed using RStudio in [Posit Cloud](https://posit.cloud/).
+The tutorials can be followed using RStudio in [Posit Cloud](https://posit.cloud/).
 
 ## Workshop materials
 
