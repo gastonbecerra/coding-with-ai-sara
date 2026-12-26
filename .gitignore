@@ -2,6 +2,7 @@
 llm_pruebas_config.R
 .env
 .env.*
+!.env.example
 .Renviron
 
 # Local R sessions and test results.
