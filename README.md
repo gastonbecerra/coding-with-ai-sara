@@ -1,6 +1,6 @@
 # Coding with AI — SARA Winter School
 
-Workshop materials for two hands-on sessions on building a text corpus and using large language models for qualitative coding in R.
+Materials for two hands-on sessions on building a text corpus and using large language models for qualitative coding in R.
 
 ## Presentation
 
@@ -8,8 +8,8 @@ Workshop materials for two hands-on sessions on building a text corpus and using
 
 ## Tutorials
 
-1. **Working with APIs and Web Scraping in R** — [R Markdown](SARA_API_Web_Scraping.Rmd) · [HTML](SARA_API_Web_Scraping.html)
-2. **Using LLMs for Qualitative Coding in R** — [R Markdown](SARA_LLM_Qualitative_Coding.Rmd) · [HTML](SARA_LLM_Qualitative_Coding.html)
+1. **Working with APIs and Web Scraping in R** — Use the GOV.UK API and web scraping to collect press releases and build a corpus. [HTML](SARA_API_Web_Scraping.html) · [R Markdown](SARA_API_Web_Scraping.Rmd)
+2. **Using LLMs for Qualitative Coding in R** — Compare human and AI decisions when selecting, coding and labeling text. [HTML](SARA_LLM_Qualitative_Coding.html) · [R Markdown](SARA_LLM_Qualitative_Coding.Rmd)
 
 Download the HTML files and open them in a browser, or render the R Markdown files locally. The tutorials can also be followed using RStudio in [Posit Cloud](https://posit.cloud/).
 
@@ -19,10 +19,6 @@ Download the HTML files and open them in a browser, or render the R Markdown fil
 - [Codebook](https://docs.google.com/document/d/1rYvWtwihmcZ4B4I96pQbOqYNeYoE-HR0/edit?rtpof=true#heading=h.nw3ntioxtzdb)
 - [Coding database](https://docs.google.com/spreadsheets/d/1WM1uwYrDUvOtUHUTvBc1NOHxVWfqe7FZD5Gox07bUWw/edit) — use the `SARA` tab.
 
-## API keys for model tests
+## Additional code
 
-The optional [`llm_pruebas.R`](llm_pruebas.R) script reads API keys from a local `.env` file. Copy [`.env.example`](.env.example) to `.env` and add your own keys locally. The script includes paid models; review the active models before running it.
-
-Never commit or share `.env`. It is excluded by `.gitignore`. The tutorial itself asks for the workshop key interactively and does not require this file.
-
-The `milano/` directory contains the earlier workshop materials used as a reference.
+[`llm_tests.R`](llm_tests.R) contains exploratory tests comparing LLM providers and models.
