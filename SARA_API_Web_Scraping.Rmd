@@ -1,0 +1,485 @@
+---
+title: "Using APIs and Web Scraping with R"
+subtitle: "Building a GOV.UK corpus | SARA Winter School, Session 1"
+author: "Gastón Becerra"
+date: "28 December 2026"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: false
+    code_folding: show
+    self_contained: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE, eval = FALSE)
+```
+
+# Objective
+
+In this session we will use the public GOV.UK Search API and web scraping to find press releases, retrieve their metadata and text, and build a small corpus.
+
+## Packages
+
+We use `dplyr` and `purrr` for data manipulation, `httr2` for API requests, and `rvest` for web scraping. In a new Posit Cloud project, install them once; then load them at the start of each session. We do not need the full `tidyverse` bundle.
+
+```{r install}
+# Run once if needed:
+# install.packages(c("dplyr", "purrr", "httr2", "rvest"))
+```
+
+```{r libraries}
+library(dplyr)
+library(purrr)
+library(httr2)
+library(rvest)
+```
+
+
+# What is an API?
+
+**API** stands for **Application Programming Interface**.
+
+An API allows one computer program to request information from another program or service in a structured way.
+
+When we browse a website, a server usually sends us HTML designed to be displayed in a browser. When we use an API, the server usually sends us structured data designed to be processed by software.
+
+An **endpoint** is the web address where we send the request.
+
+The public GOV.UK Search API endpoint is:
+
+```text
+https://www.gov.uk/api/search.json
+```
+
+APIs often allow us to modify a request using **parameters**. A URL might look conceptually like this:
+
+```text
+https://www.gov.uk/api/search.json?q=artificial+intelligence&count=20
+```
+
+Here: 
+
+- The `?` begins the query parameters.
+- The `&` separates different parameters.
+- `q` contains the search query;
+- `count` defines how many results we want.
+
+The most common operation for retrieving public information is a **GET request**.
+
+In this tutorial we only need GET requests: we are asking GOV.UK to return information. We are not modifying anything on its servers.
+
+Many APIs return data in **JSON** format.
+
+JSON represents information using objects, fields and values. For example:
+
+```json
+{
+  "title": "Example document",
+  "date": "2026-01-01",
+  "url": "/government/news/example"
+}
+```
+
+This is convenient because R can convert JSON into lists and dataframes.
+
+## Searching in the GOV.UK API
+
+GOV.UK provides a public search endpoint:
+
+<https://www.gov.uk/api/search.json>
+
+Documentation:
+
+<https://docs.publishing.service.gov.uk/repos/search-api/using-the-search-api.html>
+
+The API allows us to search and filter documents by several fields.
+
+Some useful parameters are:
+
+| Parameter | Meaning |
+|---|---|
+| `q` | Search terms |
+| `count` | Number of results |
+| `start` | Starting position, used for pagination |
+| `fields` | Fields we want returned |
+| `filter_content_store_document_type` | Document type |
+| `filter_public_timestamp` | Publication date |
+| `filter_organisations` | Organisation |
+| `order` | Sort order |
+
+For our example, we will search for GOV.UK **press releases** mentioning **artificial intelligence**.
+
+# Our first API request
+
+We begin by defining the endpoint.
+
+```{r}
+api <- "https://www.gov.uk/api/search.json"
+```
+
+Now we build a request.
+
+```{r first-request}
+request_govuk <- httr2::request(api) |> # request() structures a request for the endpoint but does not send it yet
+  httr2::req_url_query(
+    q = "artificial intelligence",
+    filter_content_store_document_type = "press_release",
+    filter_public_timestamp = "from:2024-01-01,to:2026-09-30",
+    count = 20,
+    fields = "title,description,link,public_timestamp"
+  )
+```
+
+Now we send it.
+
+```{r perform-request}
+response <- request_govuk |>
+  httr2::req_perform() # httr2::req_perform() sends the request via HTTP and returns the response
+```
+
+HTTP responses have status codes. Some common examples are:
+
+| Code | Meaning |
+|---|---|
+| `200` | Request successful |
+| `404` | Resource not found |
+| `422` | The server understood the request but one or more parameters are invalid |
+| `429` | Too many requests |
+
+Check the status of our request:
+
+```{r}
+httr2::resp_status(response)
+```
+
+If everything worked, the result should be `200`.
+
+We can ask `httr2` to convert the response into an R object:
+
+```{r}
+data <- response |>
+  httr2::resp_body_json(simplifyVector = TRUE)
+```
+
+The API response includes information about the search as well as the actual documents. 
+
+```{r}
+glimpse(data)
+data$total
+data$start
+```
+
+`count` controls the number of results requested in a page, not the total number of matches. 
+To request the next page, add `start = 20` to the parameters above and perform the request again. 
+
+Now inspect the results:
+
+```{r}
+glimpse(data$results)
+```
+
+The `results` element can be converted into a tibble.
+
+```{r}
+documents <- data$results |>
+  dplyr::as_tibble()
+```
+
+The API returns relative GOV.UK links, so we create complete URLs.
+
+```{r}
+documents <- documents |>
+  dplyr::mutate(
+    url = paste0("https://www.gov.uk", link),
+    date = as.Date(substr(public_timestamp, 1, 10))
+  )
+```
+
+Keep the main variables:
+
+```{r}
+documents <- documents |>
+  dplyr::select(title, description, date, url)
+
+documents
+```
+
+We now have the beginning of a research corpus: **one row per document and one column per piece of metadata**.
+
+# What is Web scraping?
+
+At this point we have obtained **structured metadata** from the API. But we may still want the **full text** of each press release.
+
+This introduces a second technique: **web scraping**. The distinction is important:
+
+| API access | Web scraping |
+|---|---|
+| Requests structured data from an endpoint | Reads content from a webpage |
+| Usually returns JSON | Usually reads HTML |
+| Fields are explicitly defined | We identify HTML elements ourselves |
+| Usually more stable | Can break if the website design changes |
+| Best option when the required data are available | Useful when information exists only in the webpage |
+
+Webpages are written in HTML. A simplified page might look like this:
+
+```html
+<html>
+  <body>
+    <main>
+      <h1>Press release title</h1>
+      <div class="govspeak">
+        <p>First paragraph.</p>
+        <p>Second paragraph.</p>
+      </div>
+    </main>
+  </body>
+</html>
+```
+
+The browser renders this HTML into the page we see. With web scraping, we work in the opposite direction: we read the HTML and select the elements that contain the information we need.
+
+## A few basic notions of HTML
+
+CSS selectors identify elements in the HTML above:
+
+| Selector | Selects |
+|---|---|
+| `h1` | The main heading |
+| `.govspeak` | Elements with the class `govspeak` |
+| `main .govspeak` | Elements with the class `govspeak` inside `main` |
+
+A useful way to identify selectors is to open the browser's developer tools and use **Inspect** on the element of interest.
+
+# Our first web scraping
+
+## Reading one webpage with `rvest`
+
+Take the URL of one document from our API results.
+
+```{r}
+example_url <- documents$url[1]
+
+example_url
+```
+
+Read the HTML:
+
+```{r scrape-one}
+page <- rvest::read_html(example_url)
+```
+
+Extract the main heading:
+
+```{r}
+page |>
+  rvest::html_element("h1") |>
+  rvest::html_text2()
+```
+
+For many GOV.UK press releases, the main text is rendered inside elements using the `govspeak` class.
+
+```{r}
+page |>
+  rvest::html_elements("main .govspeak") |>
+  rvest::html_text2()
+```
+
+Because a page can contain more than one matching element, we can collapse them into a single string.
+
+```{r}
+text <- page |>
+  rvest::html_elements("main .govspeak") |>
+  rvest::html_text2() |>
+  paste(collapse = "\n\n")
+
+text
+```
+
+**Important:** HTML structures can change. A scraper depends on the structure of the website, so selectors should always be checked before collecting a large corpus.
+
+We can turn the previous operations into a reusable function.
+
+```{r scraping-function}
+scrape_govuk_text <- function(url) {
+
+  page <- rvest::read_html(url)
+
+  page |>
+    rvest::html_elements("main .govspeak") |>
+    rvest::html_text2() |>
+    paste(collapse = "\n\n")
+}
+```
+
+Test it with one URL:
+
+```{r scrape-test, eval=FALSE}
+scrape_govuk_text(documents$url[1])
+```
+
+## Scrape several documents
+
+```{r corpus-sample}
+corpus <- documents |>
+  dplyr::slice_head(n = 10)
+```
+
+Now retrieve the text of each page.
+
+```{r scrape-many, eval=FALSE}
+corpus <- corpus |>
+  dplyr::mutate(
+    text = purrr::map_chr(
+      url,
+      function(x) {
+        message("Retrieving: ", x)  # Show progress
+        Sys.sleep(0.2)             # Pause between requests
+        scrape_govuk_text(x)
+      }
+    )
+  )
+```
+
+# Good practices
+
+When using APIs and web scraping in research:
+
+1. prefer an official API when one exists;
+2. document the endpoint and all parameters used;
+3. record the date when the data were collected;
+4. save the original URLs;
+5. avoid sending unnecessary requests;
+6. check the website's conditions and technical restrictions;
+7. keep the raw corpus separate from later transformations;
+8. make corpus inclusion and exclusion criteria explicit;
+9. remember that websites and APIs can change over time.
+
+# Minimal complete workflow
+
+This is a compact recap of the API and scraping steps. 
+It uses a different page size (`count = 100`) from the example above but extracts only the first 10 results.
+
+```{r minimal-workflow, eval=FALSE}
+library(dplyr)
+library(purrr)
+library(httr2)
+library(rvest)
+
+response <- httr2::request("https://www.gov.uk/api/search.json") |>
+  httr2::req_url_query(
+    q = "artificial intelligence",
+    filter_content_store_document_type = "press_release",
+    filter_public_timestamp = "from:2024-01-01,to:2026-09-30",
+    count = 100,
+    fields = "title,description,link,public_timestamp"
+  ) |>
+  httr2::req_perform() |>
+  httr2::resp_body_json(simplifyVector = TRUE)
+
+documents <- response$results |>
+  dplyr::as_tibble() |>
+  dplyr::mutate(
+    url = paste0("https://www.gov.uk", link),
+    date = as.Date(substr(public_timestamp, 1, 10))
+  )
+
+scrape_govuk_text <- function(url) {
+  rvest::read_html(url) |>
+    rvest::html_elements("main .govspeak") |>
+    rvest::html_text2() |>
+    paste(collapse = "\n\n")
+}
+
+corpus <- documents |>
+  dplyr::slice_head(n = 10) |>
+  dplyr::mutate(
+    text = purrr::map_chr(
+      url,
+      function(x) {
+        message("Retrieving: ", x)
+        Sys.sleep(0.2)
+        scrape_govuk_text(x)
+      }
+    )
+  )
+```
+
+<style>
+.copy-code-container { position: relative; }
+.copy-code-button {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 1;
+  padding: 3px 8px;
+  border: 1px solid #aaa;
+  border-radius: 4px;
+  background: #fff;
+  color: #333;
+  font-size: 12px;
+  cursor: pointer;
+}
+.copy-code-button:focus { outline: 2px solid #333; outline-offset: 2px; }
+.copy-code-container pre { padding-top: 30px; }
+</style>
+
+<script>
+(function () {
+  document.querySelectorAll("pre > code").forEach(function (code) {
+    var pre = code.parentNode;
+    var container = document.createElement("div");
+    var button = document.createElement("button");
+    container.className = "copy-code-container";
+    button.className = "copy-code-button";
+    button.type = "button";
+    button.textContent = "Copy";
+    button.setAttribute("aria-label", "Copy code");
+    pre.parentNode.insertBefore(container, pre);
+    container.appendChild(pre);
+    container.appendChild(button);
+
+    button.addEventListener("click", function () {
+      function feedback(message) {
+        button.textContent = message;
+        window.setTimeout(function () { button.textContent = "Copy"; }, 2000);
+      }
+      function selectCode() {
+        var range = document.createRange();
+        range.selectNodeContents(code);
+        var selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        feedback("Press Ctrl+C");
+      }
+      function copyWithTextarea() {
+        var textarea = document.createElement("textarea");
+        textarea.value = code.textContent;
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.focus();
+        textarea.select();
+        var copied = false;
+        try {
+          copied = document.execCommand("copy");
+        } catch (error) {}
+        document.body.removeChild(textarea);
+        return copied;
+      }
+      if (copyWithTextarea()) {
+        feedback("Copied!");
+      } else if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(code.textContent).then(
+          function () { feedback("Copied!"); },
+          selectCode
+        );
+      } else {
+        selectCode();
+      }
+    });
+  });
+})();
+</script>
+

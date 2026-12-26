@@ -1,0 +1,13 @@
+# Local API credentials; also avoid syncing or sharing this file.
+llm_pruebas_config.R
+.env
+.env.*
+.Renviron
+
+# Local R sessions and test results.
+.Rhistory
+.RData
+.Ruserdata
+.Rproj.user/
+llm_resultados_*.rds
+llm_resumen_*.csv

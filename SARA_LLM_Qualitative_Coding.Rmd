@@ -1,0 +1,455 @@
+---
+title: "Using LLMs for Qualitative Coding in R"
+subtitle: "SARA Winter School — Session 2"
+author: "Gastón Becerra"
+date: "29 December 2026"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: false
+    code_folding: show
+    self_contained: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE, eval = FALSE)
+```
+
+# What we will do today
+
+In four experiments, we will compare human decisions with each other and with AI-assisted coding. 
+We will examine three operations in qualitative coding: **selecting fragments**, **assigning codes**, and **creating interpretative labels**. 
+Agreement is a starting point for discussion, not proof that an interpretation is correct.
+
+| Experiment | Task |
+|---|---|
+| **0** | Human coding: independently select, code and label sentences |
+| **1** | Compare human and AI fragment selection |
+| **2** | Compare human and AI code assignment |
+| **3** | Compare human and AI interpretative labels |
+
+## Coding rules
+
+- In qualitative analysis, a "fragment" can be a sentence, paragraph, or other unit of text. For this exercise, we will use **complete sentences** as fragments.
+- A sentence can receive more than one code. We will use several rows in the coding database to represent multiple codes for the same sentence.
+- To keep the code simple, we will use string comparisons to measure agreement. Please be very careful with punctuation, whitespace, and capitalization when copying sentences from the document. 
+
+## Materials
+
+- [Corpus: 20 GOV.UK press releases](https://drive.google.com/drive/u/0/folders/1nBwk1fHib9pWPVSTClYk1f1ZVsYgXJSD)
+- [Codebook: Promise, Risk and Requirements](https://docs.google.com/document/d/1rYvWtwihmcZ4B4I96pQbOqYNeYoE-HR0/edit?rtpof=true#heading=h.nw3ntioxtzdb)
+- [Coding database: SARA tab](https://docs.google.com/spreadsheets/d/1WM1uwYrDUvOtUHUTvBc1NOHxVWfqe7FZD5Gox07bUWw/edit)
+
+## R setup
+
+Install the packages once in a new Posit Cloud project:
+
+```{r install}
+# install.packages(c("dplyr", "purrr", "tibble", "googledrive", "googlesheets4", "ellmer", "rstudioapi"))
+```
+
+```{r libraries}
+library(dplyr)
+library(purrr)
+library(tibble)
+library(googledrive)
+library(googlesheets4)
+library(ellmer)
+```
+
+Change the filename and coder name below to match your choices for Experiment 0.
+
+```{r materials}
+document_name <- "pr1.txt"  # Your document filename
+human_coder <- "Gaston"    # Your coder name in the sheet
+model <- "openai/gpt-4.1-mini"
+
+codebook_url <- "https://docs.google.com/document/d/1rYvWtwihmcZ4B4I96pQbOqYNeYoE-HR0/export?format=txt"
+corpus_folder <- "1nBwk1fHib9pWPVSTClYk1f1ZVsYgXJSD"
+sheet_url <- "https://docs.google.com/spreadsheets/d/1WM1uwYrDUvOtUHUTvBc1NOHxVWfqe7FZD5Gox07bUWw/edit"
+sheet <- "SARA"
+
+googledrive::drive_deauth()  # Read the public corpus
+document_file <- googledrive::drive_ls(googledrive::as_id(corpus_folder)) |>
+  dplyr::filter(name == document_name)
+
+document <- googledrive::drive_read_string(googledrive::as_id(document_file$id))
+if (!grepl("FULLTEXT:", document, fixed = TRUE)) {
+  stop("FULLTEXT: marker not found in the selected document.")
+}
+document <- trimws(sub("(?s)^.*?FULLTEXT:", "", document, perl = TRUE))
+
+codebook <- paste(readLines(codebook_url, encoding = "UTF-8", warn = FALSE),
+                  collapse = "\n")
+rm(document_file)
+```
+
+The document is read directly from the shared corpus; no local `.txt` file is needed. The text after `FULLTEXT:` excludes the metadata at the beginning of the file. Use a filename exactly as it appears in the corpus.
+
+# Experiment 0 — Human coding
+
+1. Work in pairs and choose one document from the corpus. Each person codes it **independently**.
+2. Select four or five relevant complete sentences. For each sentence, assign all applicable codes and a short interpretative label for each code.
+3. Enter the results in the **SARA** tab. 
+4. Compare your choices and discuss difficult or ambiguous cases.
+
+Only selected sentences need to be entered. Do not add `None` rows for unselected sentences. A sentence with several codes or labels can have multiple rows.
+
+**Discuss:** Did both coders select the same sentences? Did they assign the same codes? Can different labels express the same interpretation?
+
+## Read the human coding
+
+Once the annotations are in the sheet, load and inspect the class database:
+
+```{r human-coding}
+googlesheets4::gs4_deauth()  # Read a publicly accessible sheet
+coding <- googlesheets4::read_sheet(sheet_url, sheet = sheet) |>
+  dplyr::filter(!is.na(Fragment), !is.na(Code), !is.na(Coder))
+
+dplyr::glimpse(coding)
+
+coding |>
+  dplyr::summarise(
+    Documents = dplyr::n_distinct(Document),
+    Unique_Fragments = dplyr::n_distinct(Document, Fragment),
+    Total_Codes = dplyr::n(),
+    Unique_Coders = dplyr::n_distinct(Coder)
+  )
+```
+
+For the human–AI comparisons, keep your own annotations for the selected document:
+
+```{r human-selection}
+human <- coding |>
+  dplyr::filter(
+    Document == document_name,
+    Coder == human_coder,
+    Codebook == "v3",
+    Code %in% c("Promise", "Risk", "Requirements")
+  )
+
+human
+```
+
+# Enter the LLMs!
+
+## OpenRouter and the API key
+
+[OpenRouter](https://openrouter.ai/) provides access to different LLMs through a single API. Instead of using a chatbot interface, we can send requests directly from R. For the workshop we will use **GPT-4.1 mini**. This model is paid; the instructor will provide an API key for the session.
+
+In the **RStudio console**, run the following line and paste the key into the password prompt. It sets an environment variable for the current R session without putting the key in your script.
+
+```{r key-setup}
+Sys.setenv(OPENROUTER_API_KEY = rstudioapi::askForPassword("OpenRouter API key"))
+```
+
+Do not print or share the key, or save it in a script or shared document. You will need to enter it again when you start a new R session. This check returns `TRUE` if the variable is set, without displaying it:
+
+```{r key-check}
+nzchar(Sys.getenv("OPENROUTER_API_KEY"))
+```
+
+## Working with `ellmer`
+
+The [`ellmer`](https://ellmer.tidyverse.org/) package lets us create a chat, send prompts, and use the responses in R. Let's start with a simple example, separate from our coding exercise:
+
+```{r ellmer-demo}
+chat_demo <- ellmer::chat_openrouter(model = model)
+chat_demo$chat(
+  "Explain in one sentence the biggest challenge of qualitative coding.",
+  echo = "none"
+)
+chat_demo$last_turn()@json$model
+chat_demo$last_turn()@duration
+```
+
+For data analysis, we often need a predictable structure rather than free text. A **schema** defines the expected fields and their types. Here, we request an object containing an array of short sentences:
+
+```{r ellmer-structured-demo}
+demo_schema <- ellmer::type_object(
+  sentences = ellmer::type_array(ellmer::type_string())
+)
+
+chat_demo$chat_structured(
+  "Give me three short example sentences about the benefits of AI.",
+  type = demo_schema
+)
+chat_demo$last_turn()@json$model
+chat_demo$last_turn()@duration
+```
+
+`last_turn()` gives access to the latest response: `@json$model` shows the model reported by the API, and `@duration` gives the duration in seconds. A chat stores conversation history; for independent coding decisions, we will start separate conversations so that earlier responses do not influence later ones.
+
+```{r demo-cleanup}
+rm(chat_demo, demo_schema)
+```
+
+## FreeAI
+
+[FreeAI](https://www.freeai.com/docs) provides an OpenAI-compatible API with free models. This optional example requires a separate FreeAI account and API token. Enter the token in the console:
+
+```{r freeai-key}
+Sys.setenv(FREEAI_API_KEY = rstudioapi::askForPassword("FreeAI API key"))
+```
+
+Create a FreeAI chat with `ellmer`, then ask the same question. The result includes the time and the model reported by the API:
+
+```{r freeai-example}
+chat_freeai <- ellmer::chat_openai_compatible(
+  base_url = "https://www.freeai.com/api/v1",
+  model = "cheaperinference/nemotron-3.5-lightning-free",
+  credentials = function() Sys.getenv("FREEAI_API_KEY")
+)
+
+chat_freeai$chat(
+  "Explain in one sentence the biggest challenge of qualitative coding.",
+  echo = "none"
+)
+chat_freeai$last_turn()@json$model
+chat_freeai$last_turn()@duration
+
+rm(chat_freeai)
+```
+
+FreeAI may route a request to a different model even when one is specified. Before using it for structured coding, test the chosen model: in our tests, some requests were slow or timed out, and some responses did not match the requested schema. This example tests a text response only.
+
+These services send your text to model providers. Review their data policies before using confidential or sensitive material.
+
+# Experiment 1 — Fragment selection
+
+Ask the LLM to select five complete sentences independently. It receives the document and codebook, but not the human selections.
+
+```{r selection-ai}
+chat <- ellmer::chat_openrouter(model = model)
+
+selection_schema <- ellmer::type_array(
+  ellmer::type_object(Fragment = ellmer::type_string())
+)
+
+ai_selection <- chat$clone()$chat_structured(
+  paste(
+    "Read the following UK government press release about AI.",
+    "Use this codebook to identify relevant sentences:",
+    codebook,
+    "Select exactly 5 complete sentences relevant to at least one category in the codebook.",
+    "Extract the sentences verbatim, without paraphrasing.",
+    "Do not assign codes or interpretative labels.",
+    "Document:", document,
+    sep = "\n\n"
+  ),
+  type = selection_schema
+)
+
+ai_fragments <- unique(ai_selection$Fragment)
+human_fragments <- unique(human$Fragment)
+
+ai_fragments
+```
+
+Check that the returned sentences actually appear in the document. Differences in punctuation or whitespace can prevent exact matches.
+
+```{r selection-check}
+tibble::tibble(
+  Fragment = ai_fragments,
+  Exact_match = vapply(ai_fragments, function(x) grepl(x, document, fixed = TRUE),
+                       logical(1))
+)
+```
+
+Compare selections. The percentage below is the number selected by both divided by the number selected by at least one. Inspect the texts as well; exact matching can miss small formatting differences.
+
+```{r selection-compare}
+shared <- intersect(human_fragments, ai_fragments)
+all_selected <- union(human_fragments, ai_fragments)
+
+shared
+setdiff(human_fragments, ai_fragments)  # Human only
+setdiff(ai_fragments, human_fragments)  # AI only
+
+if (length(all_selected) > 0) length(shared) / length(all_selected) * 100
+
+rm(ai_selection, selection_schema, shared, all_selected)
+```
+
+**Discuss:** Which sentences were selected by both? How does human–AI overlap compare with the overlap between the two human coders?
+
+# Experiment 2 — Code assignment
+
+The LLM now receives the human-selected sentences and the codebook, but not the human codes or labels. It can assign multiple codes, or none. The sentences are sent together in one API call.
+
+```{r code-ai}
+code_schema <- ellmer::type_array(
+  ellmer::type_object(
+    Fragment = ellmer::type_string(),
+    Code = ellmer::type_string()
+  )
+)
+
+ai_coding <- chat$clone()$chat_structured(
+  paste(
+    "Assign codes to each of the following sentences using the codebook.",
+    "Use only the codes Promise, Risk, and Requirements.",
+    "Codes are not mutually exclusive: return one row per applicable fragment–code assignment.",
+    "If no code applies, return a single row with Code = None.",
+    "Keep every sentence exactly as supplied in the Fragment field.",
+    "Include every sentence. Do not add interpretative labels or explanations.",
+    "Codebook:", codebook,
+    "Sentences:", paste(human_fragments, collapse = "\n"),
+    sep = "\n\n"
+  ),
+  type = code_schema
+) |>
+  tibble::as_tibble() |>
+  dplyr::distinct()
+
+ai_coding
+
+human_codes <- human |>
+  dplyr::distinct(Fragment, Code) |>
+  dplyr::group_by(Fragment) |>
+  dplyr::summarise(Human = paste(sort(unique(Code)), collapse = "; "), .groups = "drop")
+
+ai_codes <- ai_coding |>
+  dplyr::group_by(Fragment) |>
+  dplyr::summarise(AI = paste(sort(unique(Code)), collapse = "; "), .groups = "drop")
+
+code_comparison <- human_codes |>
+  dplyr::full_join(ai_codes, by = "Fragment") |>
+  dplyr::mutate(Agreement = !is.na(Human) & !is.na(AI) & Human == AI)
+
+code_comparison
+mean(code_comparison$Agreement) * 100
+
+rm(code_schema, ai_coding, ai_codes, human_codes)
+```
+
+The percentage is the share of sentences for which the **complete set of codes** matches. If there are no human annotations, stop and complete Experiment 0 first.
+
+**Discuss:** Where do the coders disagree? Does an exact-set comparison capture partial agreement?
+
+# Experiment 3 — Interpretative labeling
+
+For each human sentence–code pair, ask the LLM for a label. The LLM receives the sentence and its human-assigned code, but **not the human label**.
+
+```{r label-schema}
+label_schema <- ellmer::type_object(
+  Label = ellmer::type_string()
+)
+
+label_fragment <- function(fragment, code) {
+  result <- chat$clone()$chat_structured(
+    paste(
+      "You are assisting with qualitative analysis.",
+      "Use the following codebook:",
+      codebook,
+      "Generate a concise interpretative label for this fragment within the assigned code.",
+      "The label should capture the specific meaning expressed in the sentence.",
+      "Use a noun phrase or verb phrase, as appropriate.",
+      "Do not simply repeat the code name.",
+      "Assigned code:", code,
+      "Fragment:", fragment,
+      sep = "\n\n"
+    ),
+    type = label_schema
+  )
+  result$Label
+}
+```
+
+```{r label-ai}
+ai_labels <- human |>
+  dplyr::distinct(Fragment, Code) |>
+  dplyr::mutate(
+    Label_AI = purrr::map2_chr(Fragment, Code, label_fragment, .progress = TRUE)
+  )
+
+label_comparison <- human |>
+  dplyr::select(Fragment, Code, Label) |>
+  dplyr::left_join(ai_labels, by = c("Fragment", "Code"))
+
+label_comparison
+
+rm(label_schema, label_fragment, ai_labels)
+```
+
+**Discuss:** Do different labels express the same interpretation? Compare their meaning, specificity and level of abstraction. Which labels are better grounded in the text, and why?
+
+<style>
+.copy-code-container { position: relative; }
+.copy-code-button {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 1;
+  padding: 3px 8px;
+  border: 1px solid #aaa;
+  border-radius: 4px;
+  background: #fff;
+  color: #333;
+  font-size: 12px;
+  cursor: pointer;
+}
+.copy-code-button:focus { outline: 2px solid #333; outline-offset: 2px; }
+.copy-code-container pre { padding-top: 30px; }
+</style>
+
+<script>
+(function () {
+  document.querySelectorAll("pre > code").forEach(function (code) {
+    var pre = code.parentNode;
+    var container = document.createElement("div");
+    var button = document.createElement("button");
+    container.className = "copy-code-container";
+    button.className = "copy-code-button";
+    button.type = "button";
+    button.textContent = "Copy";
+    button.setAttribute("aria-label", "Copy code");
+    pre.parentNode.insertBefore(container, pre);
+    container.appendChild(pre);
+    container.appendChild(button);
+
+    button.addEventListener("click", function () {
+      function feedback(message) {
+        button.textContent = message;
+        window.setTimeout(function () { button.textContent = "Copy"; }, 2000);
+      }
+      function selectCode() {
+        var range = document.createRange();
+        range.selectNodeContents(code);
+        var selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        feedback("Press Ctrl+C");
+      }
+      function copyWithTextarea() {
+        var textarea = document.createElement("textarea");
+        textarea.value = code.textContent;
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.focus();
+        textarea.select();
+        var copied = false;
+        try {
+          copied = document.execCommand("copy");
+        } catch (error) {}
+        document.body.removeChild(textarea);
+        return copied;
+      }
+      if (copyWithTextarea()) {
+        feedback("Copied!");
+      } else if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(code.textContent).then(
+          function () { feedback("Copied!"); },
+          selectCode
+        );
+      } else {
+        selectCode();
+      }
+    });
+  });
+})();
+</script>
+
+
